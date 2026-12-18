@@ -435,6 +435,8 @@ export interface LiveGiveaway {
   winnerUsername?: string | null;
   winnerAvatarUrl?: string | null;
   endedAtMs?: number | null;
+  chosenWinnerUid?: string | null;
+  chosenWinnerUsername?: string | null;
 }
 
 export interface TurnstilePublicConfig {

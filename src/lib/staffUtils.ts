@@ -1,4 +1,4 @@
-import { isOwnerUser } from '../data/mockData';
+import { isOwnerUser } from '../data/mockData.ts';
 import type { PetItem, UserPermissions, UserProfile, UserRole } from '../types';
 
 export const USER_ROLES: UserRole[] = [

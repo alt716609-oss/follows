@@ -160,8 +160,20 @@ interface OwnerPanelViewProps {
     minWagerGems?: number;
     prizePets: PetItem[];
     durationMinutes: number;
+    endsAtMs?: number;
+    chosenWinnerUid?: string | null;
+    chosenWinnerUsername?: string | null;
   }) => Promise<{ ok: boolean; message: string }>;
-  onDrawGiveaway?: () => Promise<{ ok: boolean; message: string }>;
+  onSetGiveawayWinner?: (target: {
+    mode: 'random' | 'chosen';
+    winnerUid?: string | null;
+    winnerUsername?: string | null;
+  }) => Promise<{ ok: boolean; message: string }>;
+  onDrawGiveaway?: (options?: {
+    mode?: 'random' | 'chosen';
+    winnerUid?: string | null;
+    winnerUsername?: string | null;
+  }) => Promise<{ ok: boolean; message: string }>;
   onCancelGiveaway?: () => Promise<void>;
   onlineCount?: number;
   onlineUids?: string[];
@@ -224,6 +236,7 @@ export function OwnerPanelView({
   liveGiveaway = null,
   turnstileConfig = { mode: 'builtin', cloudflareConfigured: false, siteKey: null },
   onStartGiveaway,
+  onSetGiveawayWinner,
   onDrawGiveaway,
   onCancelGiveaway,
   onlineCount = 1,
@@ -334,6 +347,15 @@ export function OwnerPanelView({
   const [gwGemsInput, setGwGemsInput] = useState('1000000000');
   const [gwMinWagerInput, setGwMinWagerInput] = useState('0');
   const [gwDurationMinutes, setGwDurationMinutes] = useState<number>(10);
+  const [gwUseCustomEnd, setGwUseCustomEnd] = useState(false);
+  const [gwCustomEndLocal, setGwCustomEndLocal] = useState(() => {
+    const d = new Date(Date.now() + 60 * 60_000);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  });
+  const [gwWinnerMode, setGwWinnerMode] = useState<'random' | 'chosen'>('random');
+  const [gwChosenWinnerInput, setGwChosenWinnerInput] = useState('');
+  const [gwLiveWinnerInput, setGwLiveWinnerInput] = useState('');
   const [gwSelectedPets, setGwSelectedPets] = useState<PetItem[]>([]);
   const [gwPetSearch, setGwPetSearch] = useState('');
   const [gwPetRarity, setGwPetRarity] = useState<
@@ -1506,25 +1528,61 @@ export function OwnerPanelView({
 
                 <div className="flex items-center gap-2 flex-wrap">
                   {liveGiveaway.status === 'live' && onDrawGiveaway && (
-                    <button
-                      type="button"
-                      disabled={gwBusy}
-                      onClick={async () => {
-                        playClick();
-                        setGwBusy(true);
-                        setGwFeedback(null);
-                        try {
-                          const res = await onDrawGiveaway();
-                          setGwFeedback({ ok: res.ok, text: res.message });
-                        } finally {
-                          setGwBusy(false);
-                        }
-                      }}
-                      className="btn-gold text-slate-950 text-xs font-extrabold px-4 py-2 rounded-xl cursor-pointer disabled:opacity-50 inline-flex items-center gap-1.5"
-                    >
-                      <Trophy className="w-3.5 h-3.5" />
-                      <span>Draw Winner Now</span>
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        disabled={gwBusy}
+                        onClick={async () => {
+                          playClick();
+                          setGwBusy(true);
+                          setGwFeedback(null);
+                          try {
+                            const res = await onDrawGiveaway(
+                              liveGiveaway.chosenWinnerUsername
+                                ? {
+                                    mode: 'chosen',
+                                    winnerUid: liveGiveaway.chosenWinnerUid || undefined,
+                                    winnerUsername: liveGiveaway.chosenWinnerUsername,
+                                  }
+                                : { mode: 'random' }
+                            );
+                            setGwFeedback({ ok: res.ok, text: res.message });
+                          } finally {
+                            setGwBusy(false);
+                          }
+                        }}
+                        className="btn-gold text-slate-950 text-xs font-extrabold px-4 py-2 rounded-xl cursor-pointer disabled:opacity-50 inline-flex items-center gap-1.5"
+                      >
+                        <Trophy className="w-3.5 h-3.5" />
+                        <span>
+                          {liveGiveaway.chosenWinnerUsername
+                            ? `Draw @${liveGiveaway.chosenWinnerUsername}`
+                            : 'Draw Random Winner'}
+                        </span>
+                      </button>
+
+                      {liveGiveaway.chosenWinnerUsername && (
+                        <button
+                          type="button"
+                          disabled={gwBusy}
+                          onClick={async () => {
+                            playClick();
+                            setGwBusy(true);
+                            setGwFeedback(null);
+                            try {
+                              const res = await onDrawGiveaway({ mode: 'random' });
+                              setGwFeedback({ ok: res.ok, text: res.message });
+                            } finally {
+                              setGwBusy(false);
+                            }
+                          }}
+                          className="btn-surface text-slate-200 text-xs font-bold px-3.5 py-2 rounded-xl cursor-pointer disabled:opacity-50 inline-flex items-center gap-1.5"
+                        >
+                          <Shuffle className="w-3.5 h-3.5 text-sky-400" />
+                          <span>Force Random Draw</span>
+                        </button>
+                      )}
+                    </>
                   )}
 
                   {onCancelGiveaway && (
@@ -1549,29 +1607,148 @@ export function OwnerPanelView({
                 </div>
               </div>
 
+              {/* Owner Live Winner Mode Control (Random vs Choose Winner) */}
+              {liveGiveaway.status === 'live' && onSetGiveawayWinner && (
+                <div className="rounded-xl bg-[#080c14] border border-white/[0.08] p-3.5 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
+                      <Trophy className="w-3.5 h-3.5 text-amber-400" />
+                      <span>Winner Selection (Private — Owner Only)</span>
+                    </span>
+                    <span
+                      className={`text-[10px] font-extrabold uppercase px-2 py-0.5 rounded border ${
+                        liveGiveaway.chosenWinnerUsername
+                          ? 'bg-amber-500/15 border-amber-400/40 text-amber-300'
+                          : 'bg-sky-500/15 border-sky-400/40 text-sky-300'
+                      }`}
+                    >
+                      {liveGiveaway.chosenWinnerUsername
+                        ? `Chosen: @${liveGiveaway.chosenWinnerUsername}`
+                        : 'Random Entrant'}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <button
+                      type="button"
+                      disabled={gwBusy}
+                      onClick={async () => {
+                        playClick();
+                        setGwBusy(true);
+                        try {
+                          const res = await onSetGiveawayWinner({ mode: 'random' });
+                          setGwFeedback({ ok: res.ok, text: res.message });
+                        } finally {
+                          setGwBusy(false);
+                        }
+                      }}
+                      className={`px-3 py-2 rounded-xl text-xs font-bold border inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 ${
+                        !liveGiveaway.chosenWinnerUsername
+                          ? 'bg-sky-500/20 border-sky-400 text-sky-200'
+                          : 'bg-[#0d1322] border-white/[0.08] text-slate-300 hover:border-sky-400/50'
+                      }`}
+                    >
+                      <Shuffle className="w-3.5 h-3.5" />
+                      <span>Random Winner</span>
+                    </button>
+
+                    <div className="flex flex-1 gap-2">
+                      <input
+                        type="text"
+                        value={gwLiveWinnerInput}
+                        onChange={(e) => setGwLiveWinnerInput(e.target.value)}
+                        list="owner-gw-user-list"
+                        placeholder="Type @username or click an entrant below..."
+                        className="flex-1 bg-[#0d1322] border border-white/[0.08] focus:border-amber-400 rounded-xl px-3 py-2 text-xs text-white focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        disabled={gwBusy || !gwLiveWinnerInput.trim()}
+                        onClick={async () => {
+                          playClick();
+                          setGwBusy(true);
+                          try {
+                            const clean = gwLiveWinnerInput.trim().replace(/^@+/, '');
+                            const match = directoryUsers.find(
+                              (u) =>
+                                u.robloxUsername.toLowerCase() === clean.toLowerCase() ||
+                                u.username.toLowerCase() === clean.toLowerCase()
+                            );
+                            const res = await onSetGiveawayWinner({
+                              mode: 'chosen',
+                              winnerUid: match?.uid || null,
+                              winnerUsername: match?.robloxUsername || clean,
+                            });
+                            setGwFeedback({ ok: res.ok, text: res.message });
+                          } finally {
+                            setGwBusy(false);
+                          }
+                        }}
+                        className="btn-gold text-slate-950 text-xs font-extrabold px-3.5 py-2 rounded-xl cursor-pointer disabled:opacity-45 whitespace-nowrap"
+                      >
+                        Set Winner
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {liveGiveaway.participants.length > 0 && (
                 <div className="pt-2 border-t border-white/[0.07]">
                   <p className="text-[11px] font-semibold text-slate-400 mb-2">
-                    Recent Entrants ({liveGiveaway.participantsCount})
+                    Entrants ({liveGiveaway.participantsCount}) — click any entrant to choose as winner
                   </p>
                   <div className="flex flex-wrap gap-1.5">
-                    {liveGiveaway.participants.map((p) => (
-                      <span
-                        key={`gw-entrant-${p.uid}`}
-                        className={`text-[11px] px-2.5 py-1 rounded-lg border font-medium ${
-                          liveGiveaway.winnerUid === p.uid
-                            ? 'bg-amber-400/20 border-amber-400/50 text-amber-200 font-bold'
-                            : 'bg-[#080c14] border-white/[0.08] text-slate-300'
-                        }`}
-                      >
-                        @{p.username}
-                      </span>
-                    ))}
+                    {liveGiveaway.participants.map((p) => {
+                      const isChosen =
+                        liveGiveaway.status === 'live' &&
+                        (liveGiveaway.chosenWinnerUid === p.uid ||
+                          liveGiveaway.chosenWinnerUsername?.toLowerCase() === p.username.toLowerCase());
+                      const isWinner = liveGiveaway.winnerUid === p.uid;
+                      return (
+                        <button
+                          key={`gw-entrant-${p.uid}`}
+                          type="button"
+                          disabled={liveGiveaway.status !== 'live' || gwBusy || !onSetGiveawayWinner}
+                          onClick={async () => {
+                            if (!onSetGiveawayWinner || liveGiveaway.status !== 'live') return;
+                            playClick();
+                            setGwBusy(true);
+                            try {
+                              const res = await onSetGiveawayWinner({
+                                mode: 'chosen',
+                                winnerUid: p.uid,
+                                winnerUsername: p.username,
+                              });
+                              setGwLiveWinnerInput(p.username);
+                              setGwFeedback({ ok: res.ok, text: res.message });
+                            } finally {
+                              setGwBusy(false);
+                            }
+                          }}
+                          className={`text-[11px] px-2.5 py-1 rounded-lg border font-medium transition-colors ${
+                            isWinner || isChosen
+                              ? 'bg-amber-400/20 border-amber-400/60 text-amber-200 font-bold'
+                              : 'bg-[#080c14] border-white/[0.08] text-slate-300 hover:border-amber-400/50 hover:text-amber-200'
+                          } ${liveGiveaway.status === 'live' ? 'cursor-pointer' : 'cursor-default'}`}
+                        >
+                          @{p.username}
+                          {isChosen ? ' (Selected)' : isWinner ? ' (Winner)' : ''}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               )}
             </div>
           )}
+
+          {/* Datalist for picking any registered player */}
+          <datalist id="owner-gw-user-list">
+            {directoryUsers.map((u) => (
+              <option key={`gw-dl-${u.uid}`} value={u.robloxUsername || u.username} />
+            ))}
+          </datalist>
 
           {/* Launch Free Site-Wide Giveaway Form */}
           <div className="vault-card rounded-2xl p-5 sm:p-6 space-y-5 border-emerald-500/30">
@@ -1589,7 +1766,7 @@ export function OwnerPanelView({
                   </span>
                 </div>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Give away any amount of Gems or any Gargantuan, Titanic, Huge, or Exclusive PS99 pet. Shows up live on the Home front banner, pinned above Live Chat, and announces in chat.
+                  Give away any amount of Gems or any Gargantuan, Titanic, Huge, or Exclusive PS99 pet. Choose exact end time and random or chosen winner.
                 </p>
               </div>
             </div>
@@ -1606,6 +1783,42 @@ export function OwnerPanelView({
                   });
                   return;
                 }
+
+                let customEndsAtMs: number | undefined;
+                let finalDuration = gwDurationMinutes;
+                if (gwUseCustomEnd) {
+                  const parsedMs = Date.parse(gwCustomEndLocal);
+                  if (!Number.isFinite(parsedMs) || parsedMs <= Date.now() + 30_000) {
+                    setGwFeedback({
+                      ok: false,
+                      text: 'Pick a custom end date/time at least 1 minute in the future.',
+                    });
+                    return;
+                  }
+                  customEndsAtMs = parsedMs;
+                  finalDuration = Math.max(1, Math.round((parsedMs - Date.now()) / 60_000));
+                }
+
+                let chosenWinnerUid: string | null = null;
+                let chosenWinnerUsername: string | null = null;
+                if (gwWinnerMode === 'chosen') {
+                  const clean = gwChosenWinnerInput.trim().replace(/^@+/, '');
+                  if (!clean) {
+                    setGwFeedback({
+                      ok: false,
+                      text: 'Enter a Roblox username for the chosen winner, or switch to Random Winner.',
+                    });
+                    return;
+                  }
+                  const match = directoryUsers.find(
+                    (u) =>
+                      u.robloxUsername.toLowerCase() === clean.toLowerCase() ||
+                      u.username.toLowerCase() === clean.toLowerCase()
+                  );
+                  chosenWinnerUid = match?.uid || null;
+                  chosenWinnerUsername = match?.robloxUsername || clean;
+                }
+
                 setGwBusy(true);
                 setGwFeedback(null);
                 try {
@@ -1615,7 +1828,10 @@ export function OwnerPanelView({
                     prizeGems: cleanGems,
                     minWagerGems: cleanMinWager,
                     prizePets: gwSelectedPets,
-                    durationMinutes: gwDurationMinutes,
+                    durationMinutes: finalDuration,
+                    endsAtMs: customEndsAtMs,
+                    chosenWinnerUid,
+                    chosenWinnerUsername,
                   });
                   setGwFeedback({ ok: res.ok, text: res.message });
                   if (res.ok) {
@@ -1645,21 +1861,107 @@ export function OwnerPanelView({
 
                 <div className="space-y-1.5">
                   <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                    Duration
+                    Ends In / Duration
                   </label>
                   <select
-                    value={gwDurationMinutes}
-                    onChange={(e) => setGwDurationMinutes(Number(e.target.value))}
+                    value={gwUseCustomEnd ? 'custom' : String(gwDurationMinutes)}
+                    onChange={(e) => {
+                      if (e.target.value === 'custom') {
+                        setGwUseCustomEnd(true);
+                      } else {
+                        setGwUseCustomEnd(false);
+                        setGwDurationMinutes(Number(e.target.value));
+                      }
+                    }}
                     className="w-full bg-[#080c14] border border-white/[0.08] focus:border-emerald-400 rounded-xl px-3 py-2.5 text-xs text-white focus:outline-none"
                   >
-                    <option value={1}>1 minute (Quick)</option>
-                    <option value={2}>2 minutes</option>
-                    <option value={5}>5 minutes</option>
-                    <option value={10}>10 minutes</option>
-                    <option value={15}>15 minutes</option>
-                    <option value={30}>30 minutes</option>
-                    <option value={60}>60 minutes</option>
+                    <option value="1">1 minute (Quick)</option>
+                    <option value="2">2 minutes</option>
+                    <option value="5">5 minutes</option>
+                    <option value="10">10 minutes</option>
+                    <option value="15">15 minutes</option>
+                    <option value="30">30 minutes</option>
+                    <option value="60">1 hour</option>
+                    <option value="120">2 hours</option>
+                    <option value="360">6 hours</option>
+                    <option value="720">12 hours</option>
+                    <option value="1440">24 hours</option>
+                    <option value="custom">Custom End Date &amp; Time...</option>
                   </select>
+                </div>
+              </div>
+
+              {gwUseCustomEnd && (
+                <div className="rounded-xl bg-[#080c14] border border-emerald-500/30 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <label
+                    htmlFor="owner-gw-custom-end"
+                    className="text-xs font-bold text-emerald-300 flex items-center gap-1.5"
+                  >
+                    <Clock className="w-3.5 h-3.5" />
+                    <span>Exact End Date &amp; Time (up to 7 days)</span>
+                  </label>
+                  <input
+                    id="owner-gw-custom-end"
+                    type="datetime-local"
+                    value={gwCustomEndLocal}
+                    onChange={(e) => setGwCustomEndLocal(e.target.value)}
+                    className="bg-[#0d1322] border border-white/[0.12] rounded-xl px-3 py-2 text-xs font-mono-num text-white focus:outline-none focus:border-emerald-400"
+                  />
+                </div>
+              )}
+
+              {/* Winner Selection Mode on Launch */}
+              <div className="rounded-xl bg-[#080c14] border border-white/[0.08] p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
+                    <Trophy className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Winner Selection</span>
+                  </span>
+                  <span className="text-[11px] text-slate-400">
+                    Can also be changed anytime while live
+                  </span>
+                </div>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      playClick();
+                      setGwWinnerMode('random');
+                    }}
+                    className={`px-3.5 py-2 rounded-xl text-xs font-bold border inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+                      gwWinnerMode === 'random'
+                        ? 'bg-sky-500/20 border-sky-400 text-sky-200'
+                        : 'bg-[#0d1322] border-white/[0.08] text-slate-300 hover:border-sky-400/40'
+                    }`}
+                  >
+                    <Shuffle className="w-3.5 h-3.5" />
+                    <span>Random Winner (Fair Draw)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      playClick();
+                      setGwWinnerMode('chosen');
+                    }}
+                    className={`px-3.5 py-2 rounded-xl text-xs font-bold border inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+                      gwWinnerMode === 'chosen'
+                        ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                        : 'bg-[#0d1322] border-white/[0.08] text-slate-300 hover:border-amber-400/40'
+                    }`}
+                  >
+                    <Trophy className="w-3.5 h-3.5" />
+                    <span>Choose Specific Winner</span>
+                  </button>
+                  {gwWinnerMode === 'chosen' && (
+                    <input
+                      type="text"
+                      value={gwChosenWinnerInput}
+                      onChange={(e) => setGwChosenWinnerInput(e.target.value)}
+                      list="owner-gw-user-list"
+                      placeholder="Enter Roblox @username to win..."
+                      className="flex-1 bg-[#0d1322] border border-amber-400/40 focus:border-amber-400 rounded-xl px-3.5 py-2 text-xs text-white focus:outline-none"
+                    />
+                  )}
                 </div>
               </div>
 

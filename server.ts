@@ -99,6 +99,7 @@ import {
   getLaunchCountdownPublicServer,
   getLiveGiveawayPublicServer,
   joinLiveGiveawayServer,
+  setLiveGiveawayWinnerServer,
   startLiveGiveawayServer,
   subscribeLaunchAlertServer,
   voteLaunchIdeaServer,
@@ -4114,7 +4115,7 @@ app.get('/api/giveaway/status', async (req, res) => {
   const caller = await resolveActiveCaller(req).catch(() => null);
   res.json({
     ok: true,
-    giveaway: getLiveGiveawayPublicServer(caller?.uid || ''),
+    giveaway: getLiveGiveawayPublicServer(caller?.uid || '', Date.now(), Boolean(caller?.isOwner)),
     turnstile: getTurnstilePublicConfig(),
   });
 });
@@ -4166,6 +4167,10 @@ app.post('/api/giveaway/start', async (req, res) => {
         minWagerGems: Number(req.body?.minWagerGems) || 0,
         prizePets: Array.isArray(req.body?.prizePets) ? req.body.prizePets : [],
         durationMinutes: Number(req.body?.durationMinutes) || 10,
+        endsAtMs: typeof req.body?.endsAtMs === 'number' ? req.body.endsAtMs : undefined,
+        chosenWinnerUid: typeof req.body?.chosenWinnerUid === 'string' ? req.body.chosenWinnerUid : null,
+        chosenWinnerUsername:
+          typeof req.body?.chosenWinnerUsername === 'string' ? req.body.chosenWinnerUsername : null,
       }
     );
 
@@ -4250,6 +4255,30 @@ app.post('/api/giveaway/join', async (req, res) => {
   res.json({ ok: true, giveaway: result.giveaway });
 });
 
+app.post('/api/giveaway/winner', async (req, res) => {
+  if (!req.headers.authorization && !isAllowedRequestOrigin(req.headers.origin, req)) {
+    res.status(403).json({ error: 'Forbidden origin' });
+    return;
+  }
+
+  const caller = await resolveStaffCaller(req);
+  if (!caller || !caller.isOwner) {
+    res.status(403).json({ error: 'Only the Owner can choose the giveaway winner.' });
+    return;
+  }
+
+  const mode = req.body?.mode === 'random' ? 'random' : 'chosen';
+  const giveaway = setLiveGiveawayWinnerServer(
+    mode === 'random'
+      ? { winnerUid: null, winnerUsername: null }
+      : {
+          winnerUid: typeof req.body?.winnerUid === 'string' ? req.body.winnerUid : null,
+          winnerUsername: typeof req.body?.winnerUsername === 'string' ? req.body.winnerUsername : null,
+        }
+  );
+  res.json({ ok: true, giveaway });
+});
+
 app.post('/api/giveaway/draw', async (req, res) => {
   if (!req.headers.authorization && !isAllowedRequestOrigin(req.headers.origin, req)) {
     res.status(403).json({ error: 'Forbidden origin' });
@@ -4262,7 +4291,17 @@ app.post('/api/giveaway/draw', async (req, res) => {
     return;
   }
 
-  const result = finalizeExpiredGiveawayServer(true);
+  const override =
+    req.body?.mode === 'random'
+      ? { winnerUid: '__random__' }
+      : req.body?.winnerUid || req.body?.winnerUsername
+        ? {
+            winnerUid: typeof req.body?.winnerUid === 'string' ? req.body.winnerUid : null,
+            winnerUsername: typeof req.body?.winnerUsername === 'string' ? req.body.winnerUsername : null,
+          }
+        : undefined;
+
+  const result = finalizeExpiredGiveawayServer(true, Date.now(), override);
   res.json({ ok: true, finalized: result.finalized, giveaway: result.giveaway });
 });
 

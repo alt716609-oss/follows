@@ -1,4 +1,4 @@
-import { formatGems } from '../data/mockData';
+import { formatGems } from '../data/mockData.ts';
 import type { GiveawayParticipant, LiveGiveaway, PetItem } from '../types';
 
 export const GIVEAWAY_ENDED_DISPLAY_MS = 10 * 60 * 1000;

@@ -1733,6 +1733,9 @@ export default function App() {
     minWagerGems?: number;
     prizePets: PetItem[];
     durationMinutes: number;
+    endsAtMs?: number;
+    chosenWinnerUid?: string | null;
+    chosenWinnerUsername?: string | null;
   }): Promise<{ ok: boolean; message: string }> => {
     if (!isOwner) {
       return { ok: false, message: 'Only the Owner can launch a site-wide giveaway.' };
@@ -1752,17 +1755,59 @@ export default function App() {
       setLiveGiveaway((data?.giveaway || null) as LiveGiveaway | null);
       void refreshLiveChatNow();
       const summary = formatGiveawayPrizeSummary(payload.prizeGems, payload.prizePets);
-      notify('Live Giveaway Launched', `${summary} (${payload.durationMinutes}m) is live on Home & Chat!`);
+      const durLabel =
+        payload.durationMinutes >= 60 && payload.durationMinutes % 60 === 0
+          ? `${payload.durationMinutes / 60}h`
+          : `${payload.durationMinutes}m`;
+      notify('Live Giveaway Launched', `${summary} (${durLabel}) is live on Home & Chat!`);
       return {
         ok: true,
-        message: `Live Giveaway launched (${summary} · ${payload.durationMinutes}m)!`,
+        message: `Live Giveaway launched (${summary} · ${durLabel})!`,
       };
     } catch {
       return { ok: false, message: 'Network error starting giveaway.' };
     }
   };
 
-  const handleDrawGiveaway = async (): Promise<{ ok: boolean; message: string }> => {
+  const handleSetGiveawayWinner = async (target: {
+    mode: 'random' | 'chosen';
+    winnerUid?: string | null;
+    winnerUsername?: string | null;
+  }): Promise<{ ok: boolean; message: string }> => {
+    if (!isOwner) {
+      return { ok: false, message: 'Only the Owner can change the giveaway winner.' };
+    }
+    try {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await fetch('/api/giveaway/winner', {
+        method: 'POST',
+        credentials: 'include',
+        headers,
+        body: JSON.stringify(target),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return { ok: false, message: data?.error || 'Could not update giveaway winner.' };
+      }
+      const nextGw = (data?.giveaway || null) as LiveGiveaway | null;
+      setLiveGiveaway(nextGw);
+      return {
+        ok: true,
+        message:
+          target.mode === 'random' || !nextGw?.chosenWinnerUsername
+            ? 'Winner mode set to Random Entrant.'
+            : `Pre-selected winner: @${nextGw.chosenWinnerUsername}.`,
+      };
+    } catch {
+      return { ok: false, message: 'Network error updating giveaway winner.' };
+    }
+  };
+
+  const handleDrawGiveaway = async (options?: {
+    mode?: 'random' | 'chosen';
+    winnerUid?: string | null;
+    winnerUsername?: string | null;
+  }): Promise<{ ok: boolean; message: string }> => {
     if (!isOwner) {
       return { ok: false, message: 'Only the Owner can draw the giveaway.' };
     }
@@ -1772,6 +1817,7 @@ export default function App() {
         method: 'POST',
         credentials: 'include',
         headers,
+        body: options ? JSON.stringify(options) : undefined,
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -3148,6 +3194,7 @@ export default function App() {
               liveGiveaway={liveGiveaway}
               turnstileConfig={turnstileConfig}
               onStartGiveaway={handleStartGiveaway}
+              onSetGiveawayWinner={handleSetGiveawayWinner}
               onDrawGiveaway={handleDrawGiveaway}
               onCancelGiveaway={handleCancelGiveaway}
               onlineCount={onlinePresence.onlineCount}

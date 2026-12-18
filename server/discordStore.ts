@@ -2834,7 +2834,7 @@ export function getArenaSnapshot(
     promoCodes: isOwnerViewer ? listPromoCodesServer() : [],
     taxTreasury: isOwnerViewer ? getTaxTreasuryServer() : undefined,
     launchCountdown: getLaunchCountdownPublicServer(viewerKey, Date.now(), viewerDiscordId),
-    giveaway: getLiveGiveawayPublicServer(viewerKey),
+    giveaway: getLiveGiveawayPublicServer(viewerKey, Date.now(), isOwnerViewer),
   };
 }
 
@@ -4719,7 +4719,8 @@ export function getLaunchCountdownPublicServer(
 function serializeLiveGiveaway(
   g: LiveGiveaway | null | undefined,
   viewerUid?: string,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  viewerIsOwner = false
 ): LiveGiveaway | null {
   if (!g) return null;
   if (g.status === 'ended') {
@@ -4730,17 +4731,107 @@ function serializeLiveGiveaway(
   }
   const cleanViewer = String(viewerUid || '').trim();
   const participants = Array.isArray(g.participants) ? g.participants : [];
-  return {
+  const base: LiveGiveaway = {
     ...g,
     participants: participants.slice(-30),
     participantsCount: participants.length,
     joined: cleanViewer ? participants.some((p) => p.uid === cleanViewer) : false,
   };
+  if (viewerIsOwner) {
+    base.chosenWinnerUid = g.chosenWinnerUid ?? null;
+    base.chosenWinnerUsername = g.chosenWinnerUsername ?? null;
+  } else {
+    delete base.chosenWinnerUid;
+    delete base.chosenWinnerUsername;
+  }
+  return base;
+}
+
+function resolveGiveawayWinnerTarget(
+  rawUid?: string | null,
+  rawUsername?: string | null,
+  participants: readonly GiveawayParticipant[] = []
+): { uid: string | null; username: string | null; avatarUrl?: string } {
+  const cleanUid = typeof rawUid === 'string' ? rawUid.trim() : '';
+  const cleanUsername = typeof rawUsername === 'string' ? rawUsername.trim().replace(/^@+/, '') : '';
+
+  if (!cleanUid && !cleanUsername) {
+    return { uid: null, username: null };
+  }
+
+  if (cleanUid) {
+    const participantMatch = participants.find((p) => p.uid === cleanUid);
+    const stored = findStoredUserByUid(cleanUid);
+    if (stored || participantMatch) {
+      return {
+        uid: stored?.uid || participantMatch!.uid,
+        username: stored?.robloxUsername || stored?.displayName || participantMatch?.username || cleanUsername || 'Winner',
+        avatarUrl: stored?.avatarUrl || participantMatch?.avatarUrl,
+      };
+    }
+  }
+
+  if (cleanUsername) {
+    const lower = cleanUsername.toLowerCase();
+    const participantMatch = participants.find((p) => p.username.toLowerCase() === lower);
+    if (participantMatch) {
+      const stored = findStoredUserByUid(participantMatch.uid);
+      return {
+        uid: participantMatch.uid,
+        username: stored?.robloxUsername || participantMatch.username,
+        avatarUrl: stored?.avatarUrl || participantMatch.avatarUrl,
+      };
+    }
+    const storedByRoblox = findStoredUserByRobloxAccount(undefined, cleanUsername);
+    if (storedByRoblox) {
+      return {
+        uid: storedByRoblox.uid,
+        username: storedByRoblox.robloxUsername || storedByRoblox.displayName || cleanUsername,
+        avatarUrl: storedByRoblox.avatarUrl,
+      };
+    }
+    const allUsers = listAllStoredUsers();
+    const storedByName = allUsers.find(
+      (u) =>
+        u.robloxUsername.toLowerCase() === lower ||
+        u.displayName.toLowerCase() === lower
+    );
+    if (storedByName) {
+      return {
+        uid: storedByName.uid,
+        username: storedByName.robloxUsername || storedByName.displayName || cleanUsername,
+        avatarUrl: storedByName.avatarUrl,
+      };
+    }
+  }
+
+  return {
+    uid: cleanUid || null,
+    username: cleanUsername || null,
+  };
+}
+
+export function setLiveGiveawayWinnerServer(
+  target: { winnerUid?: string | null; winnerUsername?: string | null },
+  nowMs: number = Date.now()
+): LiveGiveaway | null {
+  const store = getStore();
+  const g = store.liveGiveaway;
+  if (!g || g.status !== 'live') {
+    return serializeLiveGiveaway(g, undefined, nowMs, true);
+  }
+  const participants = Array.isArray(g.participants) ? g.participants : [];
+  const resolved = resolveGiveawayWinnerTarget(target.winnerUid, target.winnerUsername, participants);
+  g.chosenWinnerUid = resolved.uid;
+  g.chosenWinnerUsername = resolved.username;
+  persistStore();
+  return serializeLiveGiveaway(g, undefined, nowMs, true);
 }
 
 export function finalizeExpiredGiveawayServer(
   forceDrawNow = false,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  overrideWinner?: { winnerUid?: string | null; winnerUsername?: string | null }
 ): { finalized: boolean; giveaway: LiveGiveaway | null } {
   const store = getStore();
   const g = store.liveGiveaway;
@@ -4754,13 +4845,49 @@ export function finalizeExpiredGiveawayServer(
   const participants = Array.isArray(g.participants) ? g.participants : [];
   const prizeSummary = formatGiveawayPrizeSummary(g.prizeGems, g.prizePets);
 
-  if (participants.length === 0) {
+  const forceRandom = overrideWinner?.winnerUid === '__random__';
+  const candidateUid = forceRandom
+    ? null
+    : overrideWinner?.winnerUid !== undefined
+      ? overrideWinner.winnerUid
+      : g.chosenWinnerUid;
+  const candidateUsername = forceRandom
+    ? null
+    : overrideWinner?.winnerUsername !== undefined
+      ? overrideWinner.winnerUsername
+      : g.chosenWinnerUsername;
+
+  const chosen =
+    candidateUid || candidateUsername
+      ? resolveGiveawayWinnerTarget(candidateUid, candidateUsername, participants)
+      : { uid: null, username: null };
+
+  let winner: { uid: string; username: string; avatarUrl?: string } | null = null;
+  if (chosen.uid || chosen.username) {
+    winner = {
+      uid: chosen.uid || `chosen_${(chosen.username || 'winner').toLowerCase()}`,
+      username: chosen.username || chosen.uid || 'Winner',
+      avatarUrl: chosen.avatarUrl,
+    };
+  } else if (participants.length > 0) {
+    const winnerIndex = crypto.randomInt(0, participants.length);
+    const picked = participants[winnerIndex];
+    winner = {
+      uid: picked.uid,
+      username: picked.username,
+      avatarUrl: picked.avatarUrl,
+    };
+  }
+
+  if (!winner) {
     const ended: LiveGiveaway = {
       ...g,
       status: 'ended',
       winnerUid: null,
       winnerUsername: null,
       winnerAvatarUrl: null,
+      chosenWinnerUid: null,
+      chosenWinnerUsername: null,
       endedAtMs: nowMs,
     };
     store.liveGiveaway = ended;
@@ -4780,9 +4907,9 @@ export function finalizeExpiredGiveawayServer(
     return { finalized: true, giveaway: serializeLiveGiveaway(ended, undefined, nowMs) };
   }
 
-  const winnerIndex = crypto.randomInt(0, participants.length);
-  const winner = participants[winnerIndex];
-  const winnerProfile = findStoredUserByUid(winner.uid);
+  const winnerProfile =
+    findStoredUserByUid(winner.uid) ||
+    findStoredUserByRobloxAccount(undefined, winner.username);
 
   if (winnerProfile) {
     const grantedPets = g.prizePets.map((pet, idx) =>
@@ -4815,21 +4942,23 @@ export function finalizeExpiredGiveawayServer(
   const ended: LiveGiveaway = {
     ...g,
     status: 'ended',
-    winnerUid: winner.uid,
-    winnerUsername: winner.username,
+    winnerUid: winnerProfile?.uid || winner.uid,
+    winnerUsername: winnerProfile?.robloxUsername || winner.username,
     winnerAvatarUrl: winner.avatarUrl || winnerProfile?.avatarUrl || undefined,
+    chosenWinnerUid: null,
+    chosenWinnerUsername: null,
     endedAtMs: nowMs,
   };
   store.liveGiveaway = ended;
 
   appendChatMessageServer({
     id: `gw_win_${nowMs}_${crypto.randomBytes(2).toString('hex')}`,
-    uid: winner.uid,
+    uid: ended.winnerUid || winner.uid,
     userId: winnerProfile?.robloxId || 0,
     username: '99flip Giveaway',
     level: 1,
     rankColor: '#34d399',
-    text: `🏆 GIVEAWAY WINNER: @${winner.username} won ${prizeSummary}!`,
+    text: `🏆 GIVEAWAY WINNER: @${ended.winnerUsername} won ${prizeSummary}!`,
     timestampMs: nowMs,
     isOwner: true,
     isAnnouncement: true,
@@ -4841,11 +4970,12 @@ export function finalizeExpiredGiveawayServer(
 
 export function getLiveGiveawayPublicServer(
   viewerUid?: string,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  viewerIsOwner = false
 ): LiveGiveaway | null {
   finalizeExpiredGiveawayServer(false, nowMs);
   const store = getStore();
-  return serializeLiveGiveaway(store.liveGiveaway, viewerUid, nowMs);
+  return serializeLiveGiveaway(store.liveGiveaway, viewerUid, nowMs, viewerIsOwner);
 }
 
 export function startLiveGiveawayServer(
@@ -4856,6 +4986,9 @@ export function startLiveGiveawayServer(
     prizePets?: PetItem[];
     minWagerGems?: number;
     durationMinutes?: number;
+    endsAtMs?: number;
+    chosenWinnerUid?: string | null;
+    chosenWinnerUsername?: string | null;
   },
   nowMs: number = Date.now()
 ): LiveGiveaway {
@@ -4877,14 +5010,29 @@ export function startLiveGiveawayServer(
   }
 
   const minWagerGems = sanitizeMinWagerGems(payload.minWagerGems);
-  const durationMinutes = Math.min(
-    1440,
-    Math.max(1, Math.round(Number(payload.durationMinutes) || 10))
-  );
+  let endsAtMs: number;
+  let durationMinutes: number;
+  const maxMs = 7 * 24 * 60 * 60_000;
+  if (typeof payload.endsAtMs === 'number' && Number.isFinite(payload.endsAtMs) && payload.endsAtMs > nowMs + 10_000) {
+    endsAtMs = Math.min(nowMs + maxMs, Math.max(nowMs + 60_000, Math.round(payload.endsAtMs)));
+    durationMinutes = Math.max(1, Math.round((endsAtMs - nowMs) / 60_000));
+  } else {
+    durationMinutes = Math.min(
+      10_080,
+      Math.max(1, Math.round(Number(payload.durationMinutes) || 10))
+    );
+    endsAtMs = nowMs + durationMinutes * 60_000;
+  }
+
   const cleanTitle =
     String(payload.title || '')
       .trim()
       .slice(0, 64) || 'Owner Giveaway';
+
+  const resolvedChosen = resolveGiveawayWinnerTarget(
+    payload.chosenWinnerUid,
+    payload.chosenWinnerUsername
+  );
 
   const giveaway: LiveGiveaway = {
     id: `gw-${nowMs}-${crypto.randomBytes(3).toString('hex')}`,
@@ -4898,18 +5046,24 @@ export function startLiveGiveawayServer(
     minWagerGems,
     durationMinutes,
     createdAtMs: nowMs,
-    endsAtMs: nowMs + durationMinutes * 60_000,
+    endsAtMs,
     participants: [],
     participantsCount: 0,
     winnerUid: null,
     winnerUsername: null,
     winnerAvatarUrl: null,
+    chosenWinnerUid: resolvedChosen.uid,
+    chosenWinnerUsername: resolvedChosen.username,
     endedAtMs: null,
   };
 
   store.liveGiveaway = giveaway;
   const prizeSummary = formatGiveawayPrizeSummary(safeGems, cleanPets);
   const reqNote = minWagerGems > 0 ? ` · Req: ${formatGemsServer(minWagerGems)} Wagered` : '';
+  const durationLabel =
+    durationMinutes >= 60 && durationMinutes % 60 === 0
+      ? `${durationMinutes / 60}h`
+      : `${durationMinutes}m`;
 
   appendChatMessageServer({
     id: `gw_start_${nowMs}_${crypto.randomBytes(2).toString('hex')}`,
@@ -4919,14 +5073,14 @@ export function startLiveGiveawayServer(
     avatarUrl: host.avatarUrl,
     level: 1,
     rankColor: '#fbbf24',
-    text: `🎉 LIVE GIVEAWAY (${durationMinutes}m): ${prizeSummary}${reqNote}! Enter on Home or click Join above chat!`,
+    text: `🎉 LIVE GIVEAWAY (${durationLabel}): ${prizeSummary}${reqNote}! Enter on Home or click Join above chat!`,
     timestampMs: nowMs,
     isOwner: true,
     isAnnouncement: true,
   });
 
   persistStore();
-  return serializeLiveGiveaway(giveaway, host.uid, nowMs)!;
+  return serializeLiveGiveaway(giveaway, host.uid, nowMs, true)!;
 }
 
 export function joinLiveGiveawayServer(
